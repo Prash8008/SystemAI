@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { SegmentRow, SessionRow, SttEvent } from '../../shared/types'
-import { floatToPcm16, rms, startLoopback, type CaptureHandle } from './capture'
+import { floatToPcm16, rms, startLoopback, startMic, type CaptureHandle } from './capture'
+import { AppCursor } from './AppCursor'
 import { SessionView } from './SessionView'
 import { SettingsView } from './SettingsView'
 import { SearchView } from './SearchView'
@@ -16,6 +17,7 @@ export function App() {
 
   // recording state
   const [recording, setRecording] = useState(false)
+  const [source, setSource] = useState<'system' | 'mic'>('system') // what the running session is listening to
   const [recId, setRecId] = useState<number | null>(null)
   const [elapsed, setElapsed] = useState(0)
   const [level, setLevel] = useState(0)
@@ -137,18 +139,20 @@ export function App() {
     return () => clearInterval(id)
   }, [recording])
 
-  const start = async () => {
+  const start = async (src: 'system' | 'mic' = 'system') => {
     setErr('')
     try {
-      await window.api.armCapture() // explicit, user-initiated
-      const h = await startLoopback((f) => {
+      if (src === 'mic') await window.api.armMic() // explicit, user-initiated (mic button click)
+      else await window.api.armCapture() // explicit, user-initiated
+      const onFrame = (f: Float32Array) => {
         window.api.sendAudio(floatToPcm16(f))
         const now = performance.now()
         if (now - lastLevelAt.current > 80) {
           lastLevelAt.current = now
           setLevel(rms(f))
         }
-      })
+      }
+      const h = src === 'mic' ? await startMic(onFrame) : await startLoopback(onFrame)
       handle.current = h
       // reset BEFORE starting the session so status/errors emitted by the main process are not wiped
       setLiveSegs([])
@@ -160,15 +164,31 @@ export function App() {
       setSttErr(false)
       setSttMsg('')
       setElapsed(0)
-      const id = await window.api.startSession(title)
+      const id = await window.api.startSession(title, src)
       setRecId(id)
+      setSource(src)
       setRecording(true)
     } catch (e) {
       await window.api.disarmCapture()
       handle.current?.stop()
       handle.current = null
-      setErr(`Could not start capture: ${(e as Error).message}`)
+      setErr(src === 'mic' ? `Could not start the microphone: ${(e as Error).message}` : `Could not start capture: ${(e as Error).message}`)
     }
+  }
+
+  // The ear and the mic are mutually exclusive: starting one first ends the other. The question box is never touched.
+  const toggle = async (src: 'system' | 'mic') => {
+    if (recording && source === src) return stop()
+    if (recording) {
+      handle.current?.stop()
+      handle.current = null
+      setRecording(false)
+      setLevel(0)
+      setInterim('')
+      await window.api.endSession() // the old provider connection still flushes its last words
+      void refresh()
+    }
+    await start(src)
   }
 
   const stop = async () => {
@@ -251,7 +271,7 @@ export function App() {
       }
       if (e.code !== 'Space' || view !== 'live' || /INPUT|TEXTAREA|SELECT/.test(t.tagName)) return
       e.preventDefault() // also stops Space from "clicking" a focused button (e.g. the Transparent switch)
-      if (e.type === 'keydown' && !e.repeat) void (recording ? stop() : start())
+      if (e.type === 'keydown' && !e.repeat) void (recording ? stop() : start('system'))
     }
     window.addEventListener('keydown', onKey)
     window.addEventListener('keyup', onKey)
@@ -270,7 +290,8 @@ export function App() {
 
   return (
     <div className={'shell' + (transparent ? ' clear' : '')} style={{ ['--glass' as string]: String(opacity) }}>
-      <header className="topbar">
+      <AppCursor />
+      <header className="topbar drag-zone">
         <div className="seg-tabs">
           {tabs.map(([v, label]) => (
             <button key={v} className={view === v ? 'on' : ''} onClick={() => setView(v)}>
@@ -279,7 +300,7 @@ export function App() {
           ))}
         </div>
         {recording && (
-          <div className="rec-mini" role="status" title="Recording system audio (microphone not used)">
+          <div className="rec-mini" role="status" title={source === 'mic' ? 'Recording your microphone' : 'Recording system audio (microphone not used)'}>
             <span className="rec-dot" />
             <span className="timer">{fmtTs(elapsed)}</span>
           </div>
@@ -359,6 +380,13 @@ export function App() {
                   }
                 }}
               />
+              <button
+                className={'mic' + (recording && source === 'mic' ? ' rec' : '')}
+                title={recording && source === 'mic' ? 'Stop microphone' : 'Speak with your microphone (stops system audio)'}
+                onClick={() => void toggle('mic')}
+              >
+                {recording && source === 'mic' ? <Icon.Stop /> : <Icon.Mic />}
+              </button>
               <button className="send" title="Send (Enter)" disabled={freeBusy || !freeQ.trim()} onClick={() => void askFree()}>
                 {freeBusy ? '…' : <Icon.Send />}
               </button>
@@ -412,7 +440,7 @@ export function App() {
       {view === 'live' && (
         <footer className="bottombar">
           <div className="hint">
-            Press <kbd>Space</kbd> or the ear to {recording ? 'stop' : 'start'} · <kbd>Enter</kbd> to ask
+            Press <kbd>Space</kbd> or the ear to {recording ? 'stop' : 'start'} · mic to speak · <kbd>Enter</kbd> to ask
           </div>
           <div className="bar-row">
             <button className="round small" title="Settings" onClick={() => setView('settings')}>
@@ -420,11 +448,11 @@ export function App() {
             </button>
             <div className="center-btns">
               <button
-                className={'round small ear' + (recording ? ' rec' : '')}
-                title={recording ? 'Stop listening' : 'Start listening (system audio only)'}
-                onClick={() => void (recording ? stop() : start())}
+                className={'round small ear' + (recording && source === 'system' ? ' rec' : '')}
+                title={recording && source === 'system' ? 'Stop listening' : 'Listen to system audio'}
+                onClick={() => void toggle('system')}
               >
-                {recording ? <Icon.Stop /> : <Icon.Ear />}
+                {recording && source === 'system' ? <Icon.Stop /> : <Icon.Ear />}
               </button>
               <button className="round small" title="Ask about the transcript" disabled={freeBusy || !freeQ.trim()} onClick={() => void askFree()}>
                 {freeBusy ? '…' : <Icon.Chat />}

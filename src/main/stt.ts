@@ -81,6 +81,16 @@ export class SttClient {
     } catch {}
   }
 
+  /** Close immediately and discard anything still in flight (no final flush). */
+  abort(): void {
+    const ws = this.ws
+    this.pending = []
+    if (!ws) return
+    try {
+      ws.terminate()
+    } catch {}
+  }
+
   private cleanup(): void {
     if (this.keepAlive) clearInterval(this.keepAlive)
     this.keepAlive = null

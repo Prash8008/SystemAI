@@ -1,7 +1,7 @@
 {
   "name": "system-audio-ai-assistant",
-  "productName": "System Audio AI Assistant",
-  "version": "0.2.0",
+  "productName": "System Audio AI Assistant V3",
+  "version": "3.0.0",
   "description": "Capture Windows system playback audio, transcribe live, summarize and ask Claude about it.",
   "main": "out/main/index.js",
   "author": "Vishnu Vardhan Reddy",
@@ -35,10 +35,10 @@
     "vite": "^8.3.8"
   },
   "build": {
-    "appId": "com.systemaudioai.assistant",
-    "productName": "System Audio AI Assistant",
+    "appId": "com.systemaudioai.assistant.v3",
+    "productName": "System Audio AI Assistant V3",
     "directories": {
-      "output": "dist",
+      "output": "dist-v3",
       "buildResources": "build"
     },
     "files": [
@@ -63,7 +63,7 @@
       "allowToChangeInstallationDirectory": true,
       "perMachine": false,
       "createDesktopShortcut": true,
-      "shortcutName": "System Audio AI Assistant"
+      "shortcutName": "System Audio AI Assistant V3"
     },
     "publish": null
   }

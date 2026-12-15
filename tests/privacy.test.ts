@@ -10,12 +10,21 @@ function walk(d: string): string[] {
   })
 }
 
-test('source never opens the microphone (no getUserMedia / enumerateDevices outside the self-test negative check)', () => {
+test('microphone code is confined to capture.ts (startMic) and never enumerates devices', () => {
   const offenders = walk('src')
     .filter((f) => /\.(ts|tsx)$/.test(f))
     .filter((f) => !f.endsWith('selftest.ts')) // self-test deliberately calls getUserMedia to prove it is blocked
+    .filter((f) => !f.endsWith('capture.ts')) // the only place the user's mic (startMic) is opened, after the mic click
     .filter((f) => /getUserMedia|enumerateDevices|webkitGetUserMedia/.test(readFileSync(f, 'utf8')))
   assert.deepEqual(offenders, [])
+  assert.doesNotMatch(readFileSync('src/renderer/src/capture.ts', 'utf8'), /enumerateDevices/)
+})
+
+test('microphone permission is granted only while the mic button has armed it, and never for video', () => {
+  const m = readFileSync('src/main/index.ts', 'utf8')
+  assert.match(m, /micArmed && /)
+  assert.match(m, /every\(\(t\) => t === 'audio'\)/)
+  assert.match(m, /ipcMain\.handle\('capture:armMic'/)
 })
 
 test('main process only grants display-capture permission and uses loopback audio', () => {

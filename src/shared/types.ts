@@ -47,8 +47,9 @@ export type SttEvent =
 export interface Api {
   // capture control — only ever triggered by an explicit user click
   armCapture(): Promise<void>
+  armMic(): Promise<void>
   disarmCapture(): Promise<void>
-  startSession(title: string): Promise<number>
+  startSession(title: string, source?: 'system' | 'mic'): Promise<number>
   endSession(): Promise<void>
   sendAudio(chunk: ArrayBuffer): void
   onStt(cb: (e: SttEvent) => void): () => void
@@ -72,6 +73,8 @@ export interface Api {
   copyText(text: string): Promise<void>
   winMinimize(): Promise<void>
   winClose(): Promise<void>
+  winGetBounds(): Promise<{ x: number; y: number; width: number; height: number }>
+  winSetBounds(b: { x: number; y: number; width: number; height: number }): Promise<void>
   setOpacity(opacity: number): Promise<void>
   setFloat(on: boolean): Promise<void>
   freeModels(baseUrl: string): Promise<string[]>

@@ -23,7 +23,8 @@ if (SELFTEST) app.setPath('userData', join(app.getPath('temp'), 'saai-selftest')
 let win: BrowserWindow | null = null
 let store: Store
 let armed = false // set ONLY by an explicit user action (button click -> IPC); consumed by one capture request
-let current: { id: number; stt: SttClient | null; startedAt: number } | null = null
+let micArmed = false // set ONLY by clicking the mic button; the microphone permission is denied unless this is true
+let current: { id: number; stt: SttClient | null; startedAt: number; source: 'system' | 'mic' } | null = null
 
 const DEFAULTS: Settings = { claudeModel: 'claude-sonnet-5-5', sttModel: 'nova-3', language: 'en', freeBaseUrl: 'https://api.groq.com/openai/v1', freeModel: 'llama-3.1-8b-instant' }
 const settingsPath = () => join(app.getPath('userData'), 'settings.json')
@@ -35,18 +36,22 @@ function loadSettings(): Settings {
   }
 }
 
-function setRecordingIndicators(on: boolean): void {
+function setRecordingIndicators(on: boolean, mic = false): void {
   if (!win) return
-  win.setTitle(on ? '● RECORDING SYSTEM AUDIO — System Audio AI Assistant' : 'System Audio AI Assistant')
-  win.setOverlayIcon(on ? nativeImage.createFromBuffer(redDot(16)) : null, on ? 'Recording system audio' : '')
+  const what = mic ? 'MICROPHONE' : 'SYSTEM AUDIO'
+  win.setTitle(on ? `● RECORDING ${what} — System Audio AI Assistant` : 'System Audio AI Assistant')
+  win.setOverlayIcon(on ? nativeImage.createFromBuffer(redDot(16)) : null, on ? `Recording ${what.toLowerCase()}` : '')
 }
 
 function hardenSession(): void {
   const ses = session.defaultSession
-  // No microphone, camera, or any other device permission is ever granted. Only display-capture
-  // (needed by Chromium to deliver WASAPI loopback) is allowed, and only via the handler below.
-  ses.setPermissionRequestHandler((_wc, permission, cb) => cb(permission === 'display-capture'))
-  ses.setPermissionCheckHandler((_wc, permission) => permission === 'display-capture')
+  // Camera and every other device permission are never granted. display-capture (WASAPI loopback) is allowed via the
+  // handler below. The microphone ('media' with audio only) is allowed only while the user's mic click has armed it.
+  const micOk = (mediaTypes?: string[]) => micArmed && (!mediaTypes || (mediaTypes.length > 0 && mediaTypes.every((t) => t === 'audio')))
+  ses.setPermissionRequestHandler((_wc, permission, cb, details) =>
+    cb(permission === 'display-capture' || (permission === 'media' && micOk((details as { mediaTypes?: string[] }).mediaTypes)))
+  )
+  ses.setPermissionCheckHandler((_wc, permission, _origin, details) => permission === 'display-capture' || (permission === 'media' && micOk((details as { mediaType?: string }).mediaType ? [(details as { mediaType?: string }).mediaType as string] : undefined)))
   ses.setDisplayMediaRequestHandler(
     async (_req, callback) => {
       if (!armed && !SELFTEST) {
@@ -73,6 +78,7 @@ function createWindow(): void {
     height: 760,
     minWidth: 360,
     minHeight: 420,
+    resizable: false, // resizing is done by the in-app cursor so the OS never draws resize cursors
     show: !SELFTEST,
     title: 'System Audio AI Assistant',
     transparent: true,
@@ -106,10 +112,14 @@ function createWindow(): void {
 
 function endCurrent(): void {
   if (!current) return
-  current.stt?.stop()
+  // System audio flushes its last words. The mic discards whatever was in flight, which is usually speaker bleed
+  // (the interviewer's voice heard through the speakers) that Deepgram would otherwise finalize on stop.
+  if (current.source === 'mic') current.stt?.abort()
+  else current.stt?.stop()
   store.endSession(current.id)
   current = null
   armed = false
+  micArmed = false
   setRecordingIndicators(false)
 }
 
@@ -119,12 +129,16 @@ function registerIpc(): void {
   ipcMain.handle('capture:arm', () => {
     armed = true
   })
+  ipcMain.handle('capture:armMic', () => {
+    micArmed = true
+  })
   ipcMain.handle('capture:disarm', () => {
     armed = false
+    micArmed = false
     endCurrent()
   })
 
-  ipcMain.handle('session:start', (_e, title: string) => {
+  ipcMain.handle('session:start', (_e, title: string, source?: 'system' | 'mic') => {
     const id = store.createSession((title || '').trim() || `Session ${new Date().toLocaleString()}`)
     const s = loadSettings()
     const key = secrets.get('deepgram')
@@ -146,8 +160,8 @@ function registerIpc(): void {
     } else {
       send('stt:event', { type: 'status', state: 'error', message: 'No Deepgram API key set. Audio is being captured but not transcribed. Add a key in Settings.' })
     }
-    current = { id, stt, startedAt: Date.now() }
-    setRecordingIndicators(true)
+    current = { id, stt, startedAt: Date.now(), source: source === 'mic' ? 'mic' : 'system' }
+    setRecordingIndicators(true, source === 'mic')
     return id
   })
   ipcMain.handle('session:end', () => endCurrent())
@@ -210,6 +224,19 @@ function registerIpc(): void {
 
   ipcMain.handle('win:minimize', () => win?.minimize())
   ipcMain.handle('win:close', () => win?.close())
+  // Window move/resize is driven by the renderer (virtual cursor), not by native OS hit-testing.
+  ipcMain.handle('win:getBounds', () => win?.getBounds() ?? { x: 0, y: 0, width: 560, height: 760 })
+  ipcMain.handle('win:setBounds', (_e, b: { x: number; y: number; width: number; height: number }) => {
+    if (!win) return
+    const n = (v: unknown, d: number) => (Number.isFinite(Number(v)) ? Math.round(Number(v)) : d)
+    const cur = win.getBounds()
+    win.setBounds({
+      x: n(b.x, cur.x),
+      y: n(b.y, cur.y),
+      width: Math.max(360, n(b.width, cur.width)),
+      height: Math.max(420, n(b.height, cur.height))
+    })
+  })
   ipcMain.handle('win:opacity', (_e, o: number) => win?.setOpacity(Math.min(1, Math.max(0.3, Number(o) || 1))))
   // Always stay on top (the UI toggle no longer lets other windows cover the app).
   ipcMain.handle('win:float', () => win?.setAlwaysOnTop(true, 'screen-saver'))

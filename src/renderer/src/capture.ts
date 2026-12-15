@@ -3,7 +3,8 @@
  *
  * Electron's main process answers getDisplayMedia() with `audio: 'loopback'`, which is Chromium's
  * WASAPI loopback of the default render (playback) device. This module never requests a microphone stream,
- * so the microphone is never opened. (The main process also denies the 'media' permission.)
+ * so the microphone is not opened for listening. startMic() is separate: it only works after the user clicks the
+ * mic button (the main process denies the 'media' permission unless that click armed it).
  */
 
 const WORKLET = `
@@ -45,17 +46,7 @@ export function rms(f: Float32Array): number {
   return Math.sqrt(s / f.length)
 }
 
-/** Must be called from a user gesture handler AFTER window.api.armCapture(). */
-export async function startLoopback(onFrame: (f: Float32Array) => void): Promise<CaptureHandle> {
-  const stream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: true })
-  // Chromium requires a video track to be requested; we discard it immediately. Only audio is used.
-  stream.getVideoTracks().forEach((t) => {
-    t.stop()
-    stream.removeTrack(t)
-  })
-  const audioTracks = stream.getAudioTracks()
-  if (audioTracks.length === 0) throw new Error('No system audio track was provided by Windows (loopback unavailable).')
-
+async function pipeTracks(audioTracks: MediaStreamTrack[], onFrame: (f: Float32Array) => void): Promise<CaptureHandle> {
   const ctx = new AudioContext({ sampleRate: 16000 })
   const url = URL.createObjectURL(new Blob([WORKLET], { type: 'application/javascript' }))
   await ctx.audioWorklet.addModule(url)
@@ -75,6 +66,30 @@ export async function startLoopback(onFrame: (f: Float32Array) => void): Promise
   }
   audioTracks[0].addEventListener('ended', stop)
   return { stop, trackLabel: audioTracks[0].label }
+}
+
+/** Must be called from a user gesture handler AFTER window.api.armCapture(). */
+export async function startLoopback(onFrame: (f: Float32Array) => void): Promise<CaptureHandle> {
+  const stream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: true })
+  // Chromium requires a video track to be requested; we discard it immediately. Only audio is used.
+  stream.getVideoTracks().forEach((t) => {
+    t.stop()
+    stream.removeTrack(t)
+  })
+  const audioTracks = stream.getAudioTracks()
+  if (audioTracks.length === 0) throw new Error('No system audio track was provided by Windows (loopback unavailable).')
+  return pipeTracks(audioTracks, onFrame)
+}
+
+/** The user's own microphone. Must be called from a click AFTER window.api.armMic(); the main process denies it otherwise. */
+export async function startMic(onFrame: (f: Float32Array) => void): Promise<CaptureHandle> {
+  const stream = await navigator.mediaDevices.getUserMedia({
+    audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+    video: false
+  })
+  const audioTracks = stream.getAudioTracks()
+  if (audioTracks.length === 0) throw new Error('No microphone was found.')
+  return pipeTracks(audioTracks, onFrame)
 }
 
 /** Rough pitch estimate from zero crossings (for the self-test tone check). */

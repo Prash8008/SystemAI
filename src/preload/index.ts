@@ -3,8 +3,9 @@ import type { Api, SttEvent } from '../shared/types.ts'
 
 const api: Api = {
   armCapture: () => ipcRenderer.invoke('capture:arm'),
+  armMic: () => ipcRenderer.invoke('capture:armMic'),
   disarmCapture: () => ipcRenderer.invoke('capture:disarm'),
-  startSession: (t) => ipcRenderer.invoke('session:start', t),
+  startSession: (t, src) => ipcRenderer.invoke('session:start', t, src),
   endSession: () => ipcRenderer.invoke('session:end'),
   sendAudio: (b) => ipcRenderer.send('audio:chunk', b),
   onStt: (cb) => {
@@ -32,6 +33,8 @@ const api: Api = {
   clearKey: (w) => ipcRenderer.invoke('keys:clear', w),
   winMinimize: () => ipcRenderer.invoke('win:minimize'),
   winClose: () => ipcRenderer.invoke('win:close'),
+  winGetBounds: () => ipcRenderer.invoke('win:getBounds'),
+  winSetBounds: (b) => ipcRenderer.invoke('win:setBounds', b),
   setOpacity: (o) => ipcRenderer.invoke('win:opacity', o),
   setFloat: (on) => ipcRenderer.invoke('win:float', on),
   freeModels: (u) => ipcRenderer.invoke('free:models', u),
